@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 KittyLinux contributors
+import hashlib
+import io
+import json
+import os
+
+import pytest
+from conftest import MOUNTINFO, SWAPS
+from fakes import B, FakeClient, typical_machine
+
+from kitty_usb import cli, drives
+
+DATA = b"kitty" * 10000
+SHA = hashlib.sha256(DATA).hexdigest()
+
+
+@pytest.fixture
+def fake(monkeypatch, tmp_path, sysfs):
+    stick = tmp_path / "fake-sdb"
+    stick.write_bytes(b"")
+    client = FakeClient(typical_machine(), {B + "sdb": str(stick)})
+    monkeypatch.setattr(cli, "udisks_client", lambda: client)
+    real_system, real_holding = drives.system_disks, drives.disks_holding
+    monkeypatch.setattr(drives, "system_disks", lambda *a, **k: real_system(MOUNTINFO, SWAPS, sysfs))
+    monkeypatch.setattr(drives, "disks_holding", lambda path, *a, **k: real_holding(path, MOUNTINFO, sysfs))
+    monkeypatch.setattr("kitty_usb.flash.time.sleep", lambda s: None)
+    image = tmp_path / "custom.iso"
+    image.write_bytes(DATA)
+    (tmp_path / "custom.iso.sha256").write_text(f"{SHA}  custom.iso\n")
+    return client, str(image), stick
+
+
+def tty(monkeypatch, answers):
+    monkeypatch.setattr("sys.stdin", io.StringIO())
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    it = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(it))
+
+
+def test_version(capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--version"])
+    assert e.value.code == 0
+    assert "kitty-usb 0.1.0" in capsys.readouterr().out
+
+
+def test_help_lists_the_commands(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    out = capsys.readouterr().out
+    for flag in ("--cli", "--list-drives", "--list-isos", "--verify", "--download", "--flash", "--device", "--json"):
+        assert flag in out
+
+
+def test_list_drives_json(fake, capsys):
+    assert cli.main(["--list-drives", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [d["device"] for d in data] == ["/dev/sdb", "/dev/sdc"]
+
+
+def test_list_drives_all_shows_reasons(fake, capsys):
+    assert cli.main(["--list-drives", "--all"]) == 0
+    out = capsys.readouterr().out
+    assert "hidden: holds your running system" in out
+
+
+def test_flash_needs_an_explicit_device(fake, capsys):
+    _client, image, _stick = fake
+    assert cli.main(["--flash", image]) == cli.EXIT_USAGE
+    assert "never picks a drive" in capsys.readouterr().err
+
+
+def test_device_without_flash_is_a_usage_error():
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--list-drives", "--device", "/dev/sdb"])
+    assert e.value.code == 2
+
+
+def test_flash_refuses_the_system_disk(fake, capsys):
+    client, image, _stick = fake
+    assert cli.main(["--flash", image, "--device", "/dev/nvme0n1", "--yes"]) == cli.EXIT_ERROR
+    assert "running system" in capsys.readouterr().err
+    assert not [c for c in client.calls if c[0].startswith("open_")]
+
+
+def test_flash_refuses_a_partition(fake, capsys):
+    _client, image, _stick = fake
+    assert cli.main(["--flash", image, "--device", "/dev/sdb1", "--yes"]) == cli.EXIT_ERROR
+    assert "is a partition of /dev/sdb" in capsys.readouterr().err
+
+
+def test_flash_wrong_confirmation_writes_nothing(fake, monkeypatch, capsys):
+    client, image, stick = fake
+    tty(monkeypatch, ["/dev/sdc"])
+    assert cli.main(["--flash", image, "--device", "/dev/sdb", "--offline"]) == cli.EXIT_CANCELLED
+    assert stick.read_bytes() == b""
+    assert "Nothing was written" in capsys.readouterr().out
+
+
+def test_flash_without_terminal_or_yes_writes_nothing(fake, monkeypatch, capsys):
+    client, image, stick = fake
+    monkeypatch.setattr("sys.stdin", io.StringIO())
+    assert cli.main(["--flash", image, "--device", "/dev/sdb", "--offline"]) == cli.EXIT_CANCELLED
+    assert stick.read_bytes() == b""
+
+
+def test_flash_confirmed_by_typing_the_device(fake, monkeypatch, capsys):
+    client, image, stick = fake
+    tty(monkeypatch, ["/dev/sdb"])
+    assert cli.main(["--flash", image, "--device", "/dev/sdb", "--offline"]) == 0
+    assert stick.read_bytes() == DATA
+    out = capsys.readouterr().out
+    assert "verified" in out and "powered off" in out
+
+
+def test_flash_refuses_a_bad_checksum(fake, tmp_path, capsys):
+    client, image, stick = fake
+    (tmp_path / "custom.iso.sha256").write_text(f"{'0' * 64}  custom.iso\n")
+    assert cli.main(["--flash", image, "--device", "/dev/sdb", "--yes", "--offline"]) == cli.EXIT_CHECKSUM
+    assert stick.read_bytes() == b""
+
+
+def test_flash_unchecked_image_needs_consent(fake, tmp_path, monkeypatch):
+    client, image, stick = fake
+    os.remove(tmp_path / "custom.iso.sha256")
+    monkeypatch.setattr("sys.stdin", io.StringIO())
+    assert cli.main(["--flash", image, "--device", "/dev/sdb", "--offline"]) == cli.EXIT_CHECKSUM
+    assert stick.read_bytes() == b""
+
+
+def test_verify_exit_codes(fake, tmp_path, capsys):
+    _client, image, _stick = fake
+    assert cli.main(["--verify", image, "--offline"]) == 0
+    assert cli.main(["--verify", image, "--offline", "--checksum", "1" * 64]) == cli.EXIT_CHECKSUM
+    capsys.readouterr()
+    assert cli.main(["--verify", image, "--offline", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"

@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kitty-usb"
+dynamic = ["version"]
+description = "Make a bootable KittyLinux USB drive on any Linux distribution"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "KittyLinux contributors" }]
+classifiers = [
+    "Environment :: X11 Applications :: GTK",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Installation/Setup",
+]
+# PyGObject, GTK 4, libadwaita and udisks2 come from the distribution (see README).
+
+[project.urls]
+Homepage = "https://github.com/KittyLinux/kitty-usb"
+Issues = "https://github.com/KittyLinux/kitty-usb/issues"
+
+[project.scripts]
+kitty-usb = "kitty_usb.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "kitty_usb.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["UP015"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["kitty_usb"]

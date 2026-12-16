@@ -1,0 +1,132 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# KittyUSB
+
+**The easiest way to make a KittyLinux install USB, on any Linux.**
+
+KittyUSB downloads the newest [KittyLinux](https://github.com/KittyLinux/kittylinux) ISO (or takes any bootable
+ISO you already have), checks its SHA-256, writes it to a USB drive, reads it back to verify it, and powers the
+drive off so it's safe to unplug. It works on KittyLinux, Arch, Ubuntu, Debian, Fedora and any other
+distribution with udisks2.
+
+It's built to be hard to get wrong:
+
+- **Only USB and removable drives are offered.** The disk your system runs from (the one holding `/`, `/boot`,
+  `/usr`, `/var`, `/home` or active swap) is always refused, even with `--allow-fixed`. So is the drive the ISO
+  file itself is stored on.
+- **Nothing is picked for you.** You choose the drive, then confirm it by its model, size and device path. In the
+  terminal you type the device path (`/dev/sdb`) to confirm.
+- **The drive is checked again right before writing**, so a stick swapped for another one with the same `/dev/sdX`
+  name is caught.
+- **No root.** KittyUSB runs as you. udisks2 opens the drive for writing after polkit asks for your password
+  (`OpenForRestore`), so only that one write is privileged.
+- **Checksums, twice.** The ISO is checked against its `.sha256` file. A KittyLinux ISO is also checked against the
+  checksum published with its GitHub release, so a swapped ISO with a swapped `.sha256` next to it is still caught.
+  After writing, the drive is read back and compared with what was written.
+
+## The window
+
+Run `kitty-usb` and follow the four steps: **Image › Drive › Review › Write**.
+
+1. **Image**: download the latest KittyLinux, or choose an `.iso` file. Its checksum is checked right away.
+2. **Drive**: plugged-in USB drives appear by themselves. *Hidden disks* lists every other disk and why it's hidden.
+3. **Review**: the image and the exact drive that will be erased, then **Erase and write…** and a last confirmation.
+4. **Write**: progress, speed and time left, then the read-back check. When it says the drive is powered off,
+   unplug it.
+
+## The command line
+
+```text
+kitty-usb                                  open the window
+kitty-usb --cli                            step-by-step text mode
+kitty-usb --list-drives [--all] [--json]   USB drives you can write to (--all: every disk, and why it's hidden)
+kitty-usb --list-isos [--json]             KittyLinux releases on GitHub and ISO files on this computer
+kitty-usb --verify IMAGE.iso [--json]      check an image's SHA-256
+kitty-usb --download latest [--output DIR] download the newest KittyLinux ISO and check it
+kitty-usb --flash IMAGE.iso --device /dev/sdX
+kitty-usb --help | --version
+```
+
+`--download` also takes a release tag, like `--download iso-2026.12.15`. Downloads go to your Downloads folder.
+
+Options for `--flash`:
+
+| Option | Meaning |
+| --- | --- |
+| `--device /dev/sdX` | The whole drive to write to. Required: KittyUSB never chooses one. Partitions like `/dev/sdb1` are refused. |
+| `--checksum FILE\|HEX` | A checksum file or SHA-256 value to check the image against. |
+| `--offline` | Don't ask GitHub for the release checksum. |
+| `--skip-checksum` | Write even if there's nothing to check the image against. |
+| `--yes` | Don't ask to confirm the drive (for scripts). The drive must still be named. |
+| `--no-verify` | Don't read the drive back after writing. |
+| `--no-power-off` | Leave the drive powered on afterwards. |
+| `--allow-fixed` | Also allow non-removable, non-USB disks. Never the system disk. |
+
+Exit status: `0` ok, `1` error, `2` usage, `3` checksum mismatch, `130` cancelled.
+
+Example:
+
+```console
+$ kitty-usb --list-drives
+● /dev/sdb         16.0 GB  SanDisk Cruzer Blade  [usb]
+$ kitty-usb --download latest
+$ kitty-usb --flash ~/Downloads/kittylinux-2026.12.15-x86_64.iso --device /dev/sdb
+```
+
+## Install
+
+KittyUSB needs Python 3.10 or newer, PyGObject and udisks2. The window also needs GTK 4.12+ and libadwaita 1.5+
+(Ubuntu 24.04, Debian 13, Fedora 40 and newer). The command line works without GTK.
+
+**KittyLinux and Arch:** build the package in [`packaging/PKGBUILD`](packaging/PKGBUILD):
+
+```sh
+cd packaging && makepkg -si
+```
+
+**Ubuntu and Debian:**
+
+```sh
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 udisks2 pipx
+pipx install --system-site-packages git+https://github.com/KittyLinux/kitty-usb
+```
+
+**Fedora:**
+
+```sh
+sudo dnf install python3-gobject gtk4 libadwaita udisks2 pipx
+pipx install --system-site-packages git+https://github.com/KittyLinux/kitty-usb
+```
+
+`--system-site-packages` lets KittyUSB use the PyGObject from your distribution.
+
+**From a checkout, without installing:**
+
+```sh
+PYTHONPATH=src python3 -m kitty_usb
+```
+
+## Development
+
+```sh
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -e . pytest ruff
+.venv/bin/ruff check .
+.venv/bin/pytest
+```
+
+The tests use a fake udisks2 (`tests/fakes.py`) whose "drives" are temporary files. They never open a real disk.
+
+Code layout (`src/kitty_usb/`):
+
+| File | What it does |
+| --- | --- |
+| `udisks.py` | The only code that talks to D-Bus: listing objects, OpenForRestore/OpenForBackup, unmount, power off. |
+| `drives.py` | Turns udisks2 objects into drives and decides which ones are safe. Finds the system disks from `/proc` and `/sys`. |
+| `checksum.py` | SHA-256 files and checks. |
+| `releases.py` | KittyLinux releases on GitHub (`iso-YYYY.MM.DD` tags) and downloading. |
+| `flash.py` | Last checks, then write, read back and power off. |
+| `cli.py`, `gui.py` | The command line and the GTK 4 + libadwaita window. Both use the same backend. |
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

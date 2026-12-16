@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=KittyUSB
+GenericName=USB Image Writer
+Comment=Make a bootable KittyLinux USB drive
+Exec=kitty-usb
+Icon=drive-removable-media
+Terminal=false
+Categories=System;Utility;GTK;
+Keywords=usb;iso;flash;bootable;installer;kittylinux;
+StartupNotify=true

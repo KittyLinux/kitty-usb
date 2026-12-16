@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Maintainer: KittyLinux contributors <https://github.com/KittyLinux>
+pkgname=kitty-usb
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Make a bootable KittyLinux USB drive on any Linux distribution"
+arch=('any')
+url="https://github.com/KittyLinux/kitty-usb"
+license=('GPL-3.0-or-later')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'udisks2' 'polkit')
+makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+checkdepends=('python-pytest')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')  # replace with the real sum once v0.1.0 is tagged: updpkgsums
+
+build() {
+  cd "$pkgname-$pkgver"
+  python -m build --wheel --no-isolation
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  python -m pytest -q
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 data/io.github.kittylinux.KittyUSB.desktop \
+    "$pkgdir/usr/share/applications/io.github.kittylinux.KittyUSB.desktop"
+}
