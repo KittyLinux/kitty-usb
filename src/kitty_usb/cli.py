@@ -24,7 +24,37 @@ PINK, CYAN, RED, YELLOW, GREEN, BOLD, DIM, RESET = (
 
 
 def _color_on(stream=sys.stdout):
-    return stream.isatty() and not os.environ.get("NO_COLOR")
+    return stream.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+
+
+BANNER = r"""
+ _  ___ _   _         _   _ ____  ____
+| |/ (_) |_| |_ _   _| | | / ___|| __ )
+| ' /| | __| __| | | | | | \___ \|  _ \
+| . \| | |_| |_| |_| | |_| |___) | |_) |
+|_|\_\_|\__|\__|\__, |\___/|____/|____/
+                |___/
+"""[1:]
+
+
+def render_banner(color):
+    """The KittyUSB start-up banner: pink when color is on, plain text otherwise."""
+    tagline = f"v{__version__} · make a bootable KittyLinux USB drive"
+    if not color:
+        return f"{BANNER}{tagline}\n"
+    art = "".join(f"{PINK}{BOLD}{line}{RESET}\n" for line in BANNER.splitlines())
+    return f"{art}{DIM}{tagline}{RESET}\n"
+
+
+def banner_wanted(args, stream=sys.stdout):
+    """Only for people at a terminal: never with --json, or when output goes to a pipe or file."""
+    return not args.json and stream.isatty()
+
+
+def print_banner(args, stream=sys.stdout):
+    if banner_wanted(args, stream):
+        stream.write(render_banner(_color_on(stream)) + "\n")
+        stream.flush()
 
 
 def c(text, color, stream=sys.stdout):
@@ -297,7 +327,6 @@ def ask(prompt, choices):
 
 def cmd_interactive(args):
     """kitty-usb --cli: a step-by-step text version of the GUI."""
-    print(c("Kitty", PINK + BOLD) + c("USB", CYAN + BOLD) + f" {__version__}: make a bootable USB drive\n")
     if not sys.stdin.isatty():
         err("--cli needs a terminal.")
         return EXIT_USAGE
@@ -409,6 +438,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.device and not args.flash:
         parser.error("--device only goes with --flash")
+    print_banner(args)
     if wants_gui(args):
         if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")) and not args.gui:
             parser.print_help()

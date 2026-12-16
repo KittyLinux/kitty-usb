@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 
 import pytest
 from conftest import MOUNTINFO, SWAPS
@@ -136,3 +137,40 @@ def test_verify_exit_codes(fake, tmp_path, capsys):
     capsys.readouterr()
     assert cli.main(["--verify", image, "--offline", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "ok"
+
+
+class FakeTTY(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def test_banner_is_pink_on_a_colour_terminal(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    out = FakeTTY()
+    cli.print_banner(cli.build_parser().parse_args(["--list-drives"]), out)
+    text = out.getvalue()
+    assert cli.PINK in text and "|___/" in text and "v0.1.0" in text
+    plain = cli.render_banner(False)
+    assert max(len(line) for line in plain.splitlines()) < 80
+    assert "\033[" not in plain
+
+
+def test_banner_is_plain_with_no_color(monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
+    out = FakeTTY()
+    cli.print_banner(cli.build_parser().parse_args(["--list-drives"]), out)
+    assert out.getvalue().startswith(cli.BANNER) and "\033[" not in out.getvalue()
+
+
+def test_no_banner_for_pipes_json_help_or_version(fake, capsys, monkeypatch):
+    # stdout is not a terminal under pytest's capture: scripted output stays clean
+    assert cli.main(["--list-drives"]) == 0
+    assert cli.BANNER not in capsys.readouterr().out
+    out = FakeTTY()
+    assert not cli.banner_wanted(cli.build_parser().parse_args(["--list-drives", "--json"]), out)
+    monkeypatch.setattr("sys.stdout", FakeTTY())
+    for flag in ("--help", "--version"):
+        with pytest.raises(SystemExit):
+            cli.main([flag])
+        assert "|___/" not in sys.stdout.getvalue()
