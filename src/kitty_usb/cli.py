@@ -396,8 +396,8 @@ def build_parser():
         epilog="Examples:\n"
                "  kitty-usb --list-drives\n"
                "  kitty-usb --download latest\n"
-               "  kitty-usb --verify ~/Downloads/kittylinux-2026.12.15-x86_64.iso\n"
-               "  kitty-usb --flash ~/Downloads/kittylinux-2026.12.15-x86_64.iso --device /dev/sdb\n\n"
+               "  kitty-usb --verify ~/Downloads/kittylinux-b001-x86_64.iso\n"
+               "  kitty-usb --flash ~/Downloads/kittylinux-b001-x86_64.iso --device /dev/sdb\n\n"
                "Exit status: 0 ok, 1 error, 2 usage, 3 checksum mismatch, 130 cancelled.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -407,7 +407,8 @@ def build_parser():
     act.add_argument("--list-drives", action="store_true", help="show USB drives you can write to")
     act.add_argument("--list-isos", action="store_true", help="show KittyLinux releases and ISO files on this computer")
     act.add_argument("--verify", metavar="ISO", help="check an image's SHA-256")
-    act.add_argument("--download", metavar="latest|iso-YYYY.MM.DD", help="download a KittyLinux ISO and check it")
+    act.add_argument("--download", metavar="latest|TAG",
+                     help="download a KittyLinux ISO and check it (TAG: like iso-b001 or iso-2026.12.17)")
     act.add_argument("--flash", metavar="ISO", help="write an image to the drive given with --device")
 
     o = p.add_argument_group("options")

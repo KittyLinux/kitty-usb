@@ -71,6 +71,29 @@ def test_kittylinux_tag():
     assert c.kittylinux_tag("/x/archlinux-2026.12.01-x86_64.iso") is None
 
 
+@pytest.mark.parametrize("version", ["a001", "b001", "r012", "2026.12.17"])
+def test_kittylinux_tag_accepts_both_name_forms(version):
+    assert c.kittylinux_tag(f"/x/kittylinux-{version}-x86_64.iso") == f"iso-{version}"
+
+
+@pytest.mark.parametrize("version", ["b1", "b0001", "x001", "B001", "b001-1", "2026.12", ""])
+def test_kittylinux_tag_rejects_other_names(version):
+    assert c.kittylinux_tag(f"/x/kittylinux-{version}-x86_64.iso") is None
+
+
+def test_verify_checks_the_release_of_a_versioned_iso(tmp_path):
+    name = "kittylinux-b001-x86_64.iso"
+    data = b"kitty"
+    (tmp_path / name).write_bytes(data)
+    asked = []
+
+    def fetch(tag, iso_name):
+        asked.append((tag, iso_name))
+        return hashlib.sha256(data).hexdigest()
+    assert c.verify_image(str(tmp_path / name), fetch_release=fetch).ok
+    assert asked == [("iso-b001", name)]
+
+
 def test_verify_ok_with_local_file_and_release(iso, tmp_path):
     (tmp_path / (NAME + ".sha256")).write_text(f"{SHA}  {NAME}\n")
     r = c.verify_image(str(iso), fetch_release=lambda tag, name: SHA)

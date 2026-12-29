@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 KittyLinux contributors
-"""KittyLinux ISO releases on GitHub (tags iso-YYYY.MM.DD)."""
+"""KittyLinux ISO releases on GitHub (tags like iso-b001; the first ones are iso-YYYY.MM.DD)."""
 
 import hashlib
 import json
@@ -11,12 +11,12 @@ import urllib.request
 from dataclasses import asdict, dataclass
 
 from kitty_usb import __version__
-from kitty_usb.checksum import Cancelled, ChecksumError, expected_for, sha256_file
+from kitty_usb.checksum import KITTY_VERSION, Cancelled, ChecksumError, expected_for, sha256_file
 
 OWNER_REPO = "KittyLinux/kittylinux"
 API = f"https://api.github.com/repos/{OWNER_REPO}"
 RELEASES_PAGE = f"https://github.com/{OWNER_REPO}/releases"
-TAG_RE = re.compile(r"^iso-(\d{4})\.(\d{2})\.(\d{2})$")
+TAG_RE = re.compile(rf"^iso-({KITTY_VERSION})$")
 USER_AGENT = f"kitty-usb/{__version__}"
 CHUNK = 1024 * 1024
 
@@ -28,7 +28,7 @@ class ReleaseError(Exception):
 @dataclass
 class Release:
     tag: str
-    date: str  # YYYY-MM-DD from the tag
+    date: str  # YYYY-MM-DD: from a dated tag, else the day it was published
     name: str
     published: str
     prerelease: bool
@@ -37,6 +37,16 @@ class Release:
     iso_size: int
     sha256_url: str
     page: str
+
+    @property
+    def version(self):
+        """The tag without iso-: b001 or 2026.12.17."""
+        return self.tag.removeprefix("iso-")
+
+    @property
+    def sort_key(self):
+        """Oldest first: dated releases, then a001 < b001 < r001 (plain text order in both groups)."""
+        return (self.version[0] in "abr", self.version)
 
     def to_json(self):
         return asdict(self)
@@ -77,9 +87,10 @@ def parse_release(data):
         return None
     iso = assets[isos[0]]
     sha = assets.get(isos[0] + ".sha256")
+    version, published = m.group(1), data.get("published_at") or ""
     return Release(
-        tag=data["tag_name"], date="-".join(m.groups()), name=data.get("name") or data["tag_name"],
-        published=data.get("published_at") or "", prerelease=bool(data.get("prerelease")),
+        tag=data["tag_name"], date=version.replace(".", "-") if "." in version else published[:10],
+        name=data.get("name") or data["tag_name"], published=published, prerelease=bool(data.get("prerelease")),
         iso_name=iso["name"], iso_url=iso.get("browser_download_url", ""), iso_size=int(iso.get("size") or 0),
         sha256_url=sha.get("browser_download_url", "") if sha else "",
         page=data.get("html_url") or f"{RELEASES_PAGE}/tag/{data['tag_name']}",
@@ -92,19 +103,19 @@ def list_releases(include_prereleases=False, get=http_get):
     if not isinstance(data, list):
         raise ReleaseError("Unexpected answer from the GitHub API.")
     releases = [r for r in map(parse_release, data) if r and (include_prereleases or not r.prerelease)]
-    releases.sort(key=lambda r: r.date, reverse=True)
+    releases.sort(key=lambda r: r.sort_key, reverse=True)
     return releases
 
 
 def get_release(which="latest", get=http_get):
-    """'latest' or a tag like iso-2026.12.15."""
+    """'latest' or a tag like iso-b001 or iso-2026.12.17."""
     if which in ("latest", "", None):
         releases = list_releases(get=get)
         if not releases:
             raise ReleaseError(f"No KittyLinux ISO release found at {RELEASES_PAGE}")
         return releases[0]
     if not TAG_RE.match(which):
-        raise ReleaseError(f"'{which}' is not a release. Use 'latest' or a tag like iso-2026.12.15.")
+        raise ReleaseError(f"'{which}' is not a release. Use 'latest' or a tag like iso-b001 or iso-2026.12.17.")
     release = parse_release(_get_json(f"{API}/releases/tags/{which}", get))
     if release is None:
         raise ReleaseError(f"Release {which} has no ISO.")

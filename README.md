@@ -46,7 +46,8 @@ kitty-usb --flash IMAGE.iso --device /dev/sdX
 kitty-usb --help | --version
 ```
 
-`--download` also takes a release tag, like `--download iso-2026.12.15`. Downloads go to your Downloads folder.
+`--download` also takes a release tag, like `--download iso-b001`. The letter is `a` (alpha), `b` (beta) or `r` (release).
+The first releases have a date instead, like `iso-2026.12.17`. Downloads go to your Downloads folder.
 
 Options for `--flash`:
 
@@ -69,7 +70,7 @@ Example:
 $ kitty-usb --list-drives
 ● /dev/sdb         16.0 GB  SanDisk Cruzer Blade  [usb]
 $ kitty-usb --download latest
-$ kitty-usb --flash ~/Downloads/kittylinux-2026.12.15-x86_64.iso --device /dev/sdb
+$ kitty-usb --flash ~/Downloads/kittylinux-b001-x86_64.iso --device /dev/sdb
 ```
 
 ## Install
@@ -123,7 +124,7 @@ Code layout (`src/kitty_usb/`):
 | `udisks.py` | The only code that talks to D-Bus: listing objects, OpenForRestore/OpenForBackup, unmount, power off. |
 | `drives.py` | Turns udisks2 objects into drives and decides which ones are safe. Finds the system disks from `/proc` and `/sys`. |
 | `checksum.py` | SHA-256 files and checks. |
-| `releases.py` | KittyLinux releases on GitHub (`iso-YYYY.MM.DD` tags) and downloading. |
+| `releases.py` | KittyLinux releases on GitHub (tags like `iso-b001` or `iso-2026.12.17`) and downloading. |
 | `flash.py` | Last checks, then write, read back and power off. |
 | `cli.py`, `gui.py` | The command line and the GTK 4 + libadwaita window. Both use the same backend. |
 

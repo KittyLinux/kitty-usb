@@ -15,7 +15,7 @@ SHA = hashlib.sha256(ISO).hexdigest()
 DL = "https://github.com/KittyLinux/kittylinux/releases/download"
 
 
-def rel(tag, *, draft=False, prerelease=False, iso=True, sha=True):
+def rel(tag, *, draft=False, prerelease=False, iso=True, sha=True, published="2026-12-15T19:55:03Z"):
     name = f"kittylinux-{tag[4:]}-x86_64.iso"
     assets = []
     if iso:
@@ -23,7 +23,7 @@ def rel(tag, *, draft=False, prerelease=False, iso=True, sha=True):
     if sha:
         assets.append({"name": name + ".sha256", "size": 99, "browser_download_url": f"{DL}/{tag}/{name}.sha256"})
     return {"tag_name": tag, "draft": draft, "prerelease": prerelease, "assets": assets,
-            "published_at": "2026-12-15T19:55:03Z"}
+            "published_at": published}
 
 
 API_LIST = [
@@ -36,9 +36,9 @@ API_LIST = [
 ]
 
 
-def fake_get(extra=None):
-    pages = {f"{r.API}/releases?per_page=100": json.dumps(API_LIST).encode()}
-    for item in API_LIST:
+def fake_get(extra=None, api_list=API_LIST):
+    pages = {f"{r.API}/releases?per_page=100": json.dumps(api_list).encode()}
+    for item in api_list:
         pages[f"{r.API}/releases/tags/{item['tag_name']}"] = json.dumps(item).encode()
         for a in item["assets"]:
             if a["name"].endswith(".sha256"):
@@ -67,6 +67,39 @@ def test_latest_and_named_release():
     assert r.get_release("iso-2026.11.30", get=fake_get()).tag == "iso-2026.11.30"
     with pytest.raises(r.ReleaseError, match="not a release"):
         r.get_release("v1.0", get=fake_get())
+
+
+# Out of order on purpose; b002 was published after r001
+MIXED = [rel(tag, published=day + "T10:00:00Z") for tag, day in [
+    ("iso-b002", "2027-06-01"), ("iso-2026.12.17", "2026-12-17"), ("iso-a010", "2027-01-10"),
+    ("iso-r001", "2027-05-01"), ("iso-2027.12.31", "2027-12-31"), ("iso-b010", "2027-03-01"),
+    ("iso-a002", "2027-01-02"), ("iso-b1", "2028-01-01"), ("iso-x001", "2028-01-01")]]
+
+
+def test_versions_sort_above_dates_and_a_b_r():
+    tags = [x.tag for x in r.list_releases(get=fake_get(api_list=MIXED))]
+    assert tags == ["iso-r001", "iso-b010", "iso-b002", "iso-a010", "iso-a002", "iso-2027.12.31", "iso-2026.12.17"]
+
+
+def test_latest_is_the_first_version_once_there_is_one():
+    get = fake_get(api_list=[*API_LIST, rel("iso-b001", published="2026-12-30T08:00:00Z")])
+    latest = r.get_release("latest", get=get)
+    assert (latest.tag, latest.version, latest.date) == ("iso-b001", "b001", "2026-12-30")
+    assert latest.iso_name == "kittylinux-b001-x86_64.iso"
+    assert r.get_release("iso-b001", get=get) == latest
+    assert r.fetch_release_checksum("iso-b001", latest.iso_name, get=get) == SHA
+    assert r.get_release("iso-2026.12.15", get=get).version == "2026.12.15"
+
+
+def test_version_without_publish_date():
+    assert r.parse_release(rel("iso-b001", published=None)).date == ""
+
+
+@pytest.mark.parametrize("tag", ["iso-b1", "iso-x001", "iso-B001", "iso-b0001", "iso-2026.12", "b001"])
+def test_other_tags_are_rejected(tag):
+    assert r.parse_release(rel(tag)) is None
+    with pytest.raises(r.ReleaseError, match="not a release.*iso-b001"):
+        r.get_release(tag, get=fake_get())
 
 
 def test_fetch_release_checksum():

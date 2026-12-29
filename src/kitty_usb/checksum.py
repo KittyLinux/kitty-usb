@@ -11,7 +11,9 @@ CHUNK = 4 * 1024 * 1024
 HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 GNU_RE = re.compile(r"^([0-9a-fA-F]{64})\s+[* ]?(.+?)\s*$")
 BSD_RE = re.compile(r"^SHA256\s*\((.+)\)\s*=\s*([0-9a-fA-F]{64})\s*$")
-KITTY_ISO_RE = re.compile(r"^kittylinux-(\d{4}\.\d{2}\.\d{2})-x86_64\.iso$")
+# b001 (a = alpha, b = beta, r = release), or a build date like 2026.12.17 for the first releases
+KITTY_VERSION = r"[abr][0-9]{3}|[0-9]{4}\.[0-9]{2}\.[0-9]{2}"
+KITTY_ISO_RE = re.compile(rf"^kittylinux-({KITTY_VERSION})-x86_64\.iso$")
 
 
 class ChecksumError(Exception):
@@ -90,7 +92,7 @@ def find_checksum_file(iso_path):
 
 
 def kittylinux_tag(iso_path):
-    """The release tag (iso-YYYY.MM.DD) for an official KittyLinux ISO name, else None."""
+    """The release tag (iso-b001 or iso-YYYY.MM.DD) for an official KittyLinux ISO name, else None."""
     m = KITTY_ISO_RE.match(os.path.basename(iso_path))
     return f"iso-{m.group(1)}" if m else None
 

@@ -196,7 +196,7 @@ class Window(Adw.ApplicationWindow):
                     f"Couldn't reach GitHub: {error}" if error else f"No release found at {RELEASES_PAGE}")
                 return
             self.release = releases[0]
-            self.release_row.set_title(f"KittyLinux {self.release.date}")
+            self.release_row.set_title(f"KittyLinux {self.release.version}")
             self.release_row.set_subtitle(f"{self.release.iso_name} · {human_size(self.release.iso_size)}")
             self.download_button.set_sensitive(not self.busy)
         in_thread(list_releases, done)
