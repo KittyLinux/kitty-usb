@@ -43,7 +43,7 @@ def test_version(capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["--version"])
     assert e.value.code == 0
-    assert "kitty-usb 0.1.0" in capsys.readouterr().out
+    assert "kitty-usb 0.1.1" in capsys.readouterr().out
 
 
 def test_help_lists_the_commands(capsys):
@@ -150,7 +150,7 @@ def test_banner_is_pink_on_a_colour_terminal(monkeypatch):
     out = FakeTTY()
     cli.print_banner(cli.build_parser().parse_args(["--list-drives"]), out)
     text = out.getvalue()
-    assert cli.PINK in text and "|___/" in text and "v0.1.0" in text
+    assert cli.PINK in text and "|___/" in text and "v0.1.1" in text
     plain = cli.render_banner(False)
     assert max(len(line) for line in plain.splitlines()) < 80
     assert "\033[" not in plain
