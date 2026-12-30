@@ -127,3 +127,10 @@ def test_json_is_serialisable(sysfs):
 
     data = json.loads(json.dumps([x.to_json() for x in listed(FakeClient(typical_machine()), sysfs)]))
     assert data[0]["device"] == "/dev/sdb" and data[0]["eligible"] is True and data[0]["size_human"] == "16.0 GB"
+
+
+def test_the_live_usb_the_system_runs_from_is_refused(sysfs):
+    live = MOUNTINFO.replace("/run/media/kitty/STICK", "/run/archiso/bootmnt")
+    stick = d.find_drive(FakeClient(typical_machine()), "/dev/sdb", mountinfo=live, swaps=SWAPS, sysfs=sysfs,
+                         allow_fixed=True)
+    assert stick.refusal == d.REASON_SYSTEM

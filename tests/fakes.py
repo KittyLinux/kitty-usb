@@ -76,6 +76,7 @@ class FakeClient:
         self.objs = objs
         self.devices = devices or {}  # block object path → file path standing in for the device
         self.calls = []
+        self.tools = {"vfat", "exfat", "ext4"}
 
     def managed_objects(self):
         self.calls.append(("managed_objects",))
@@ -101,3 +102,19 @@ class FakeClient:
 
     def eject(self, path):
         self.calls.append(("eject", path))
+
+    def can_format(self, fs_type):
+        return fs_type in self.tools
+
+    def new_partition_table(self, path, table):
+        self.calls.append(("new_partition_table", path, table))
+        for part in [p for p in self.objs if p.startswith(path) and p != path]:
+            del self.objs[part]
+
+    def new_partition(self, path, offset, part_type, fs_type, label):
+        self.calls.append(("new_partition", path, offset, part_type, fs_type, label))
+        dev = path.rsplit("/", 1)[1]
+        new, ifaces = block(f"{dev}1", self.objs[path][BLOCK]["Drive"].rsplit("/", 1)[1], partition=True)
+        ifaces[BLOCK].update(IdType=fs_type, IdLabel=label)
+        self.objs[new] = ifaces
+        return new

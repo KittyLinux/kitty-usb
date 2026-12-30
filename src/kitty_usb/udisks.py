@@ -7,8 +7,13 @@ be tested with a fake client. KittyUSB never runs as root: udisks2 opens the
 device for us after polkit has asked the user (OpenForRestore / OpenForBackup).
 """
 
+import time
+
 BUS_NAME = "org.freedesktop.UDisks2"
+NO_TIMEOUT = 2 ** 31 - 1  # formatting a slow drive takes longer than D-Bus normally waits
 ROOT = "/org/freedesktop/UDisks2"
+MANAGER = ROOT + "/Manager"
+IFACE_MANAGER = "org.freedesktop.UDisks2.Manager"
 IFACE_BLOCK = "org.freedesktop.UDisks2.Block"
 IFACE_DRIVE = "org.freedesktop.UDisks2.Drive"
 IFACE_FS = "org.freedesktop.UDisks2.Filesystem"
@@ -127,6 +132,41 @@ class UDisksClient:
 
     def eject(self, drive_path):
         self.call(drive_path, IFACE_DRIVE, "Eject", self._GLib.Variant("(a{sv})", (self._options(),)))
+
+    def can_format(self, fs_type):
+        """True when the tools for this filesystem (vfat, exfat, ext4) are installed."""
+        try:
+            ((ok, _missing),) = self.call(MANAGER, IFACE_MANAGER, "CanFormat",
+                                          self._GLib.Variant("(s)", (fs_type,)), reply="((bs))")
+        except UDisksError as err:
+            if "NotSupported" in err.dbus_name:
+                return False
+            raise
+        return ok
+
+    def new_partition_table(self, block_path, table):
+        """Replaces whatever is on the whole device with an empty 'dos' or 'gpt' partition table."""
+        self.call(block_path, IFACE_BLOCK, "Format", self._GLib.Variant("(sa{sv})", (table, self._options())),
+                  timeout_ms=NO_TIMEOUT)
+
+    def new_partition(self, block_path, offset, part_type, fs_type, label):
+        """One partition from offset to the end of the device, formatted. Returns its object path."""
+        GLib = self._GLib
+        format_options = {"label": GLib.Variant("s", label)}
+        if fs_type == "ext4":  # otherwise only root could write to it
+            format_options["take-ownership"] = GLib.Variant("b", True)
+        args = GLib.Variant("(ttssa{sv}sa{sv})", (
+            offset, 0, part_type, "", self._options(), fs_type, format_options))
+        for attempt in range(10):
+            try:
+                (path,) = self.call(block_path, IFACE_PARTITION_TABLE, "CreatePartitionAndFormat", args,
+                                    reply="(o)", timeout_ms=NO_TIMEOUT)
+                return path
+            except UDisksError as err:
+                # udisks2 may need a moment to notice the new partition table
+                if attempt == 9 or not err.dbus_name.endswith(("UnknownMethod", "UnknownInterface")):
+                    raise
+                time.sleep(0.3)
 
     def subscribe_changes(self, callback):
         """Calls callback() when a drive or block device appears or goes away (GUI use)."""

@@ -174,3 +174,53 @@ def test_no_banner_for_pipes_json_help_or_version(fake, capsys, monkeypatch):
         with pytest.raises(SystemExit):
             cli.main([flag])
         assert "|___/" not in sys.stdout.getvalue()
+
+
+def formatted(client):
+    return [c for c in client.calls if c[0].startswith("new_")]
+
+
+def test_format_confirmed_by_typing_the_device(fake, monkeypatch, capsys):
+    client, _image, _stick = fake
+    tty(monkeypatch, ["/dev/sdb"])
+    assert cli.main(["--format", "--device", "/dev/sdb", "--fs", "exfat", "--label", "Kitty"]) == 0
+    assert formatted(client)[1][-2:] == ("exfat", "Kitty")
+    out = capsys.readouterr().out
+    assert "ERASE EVERYTHING" in out and "SanDisk Cruzer Blade" in out and "16.0 GB" in out
+    assert "/dev/sdb1 is exFAT" in out
+
+
+def test_format_not_confirmed_changes_nothing(fake, monkeypatch, capsys):
+    client, _image, _stick = fake
+    tty(monkeypatch, ["yes"])
+    assert cli.main(["--format", "--device", "/dev/sdb"]) == cli.EXIT_CANCELLED
+    monkeypatch.setattr("sys.stdin", io.StringIO())  # no terminal and no --yes
+    assert cli.main(["--format", "--device", "/dev/sdb"]) == cli.EXIT_CANCELLED
+    assert formatted(client) == []
+    assert "Nothing was erased" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [
+    ["--device", "/dev/nvme0n1"], ["--device", "/dev/nvme0n1", "--allow-fixed"], ["--device", "/dev/sda"],
+    ["--device", "/dev/sdb1"], ["--device", "/dev/sdb", "--label", "much too long"]])
+def test_format_refusals(fake, argv):
+    client, _image, _stick = fake
+    assert cli.main(["--format", "--yes", *argv]) == cli.EXIT_ERROR
+    assert formatted(client) == []
+
+
+def test_format_usage_errors(fake):
+    assert cli.main(["--format"]) == cli.EXIT_USAGE
+    for argv in (["--fs", "ext4"], ["--list-drives", "--label", "X"], ["--format", "--fs", "ntfs"]):
+        with pytest.raises(SystemExit) as e:
+            cli.main(argv)
+        assert e.value.code == 2
+
+
+def test_interactive_format(fake, monkeypatch, tmp_path, capsys):
+    client, _image, _stick = fake
+    monkeypatch.setattr(cli, "local_isos", lambda folders: [])
+    # no image, first drive, FAT32, a label, then the device path
+    tty(monkeypatch, ["3", "1", "1", "kitty", "/dev/sdb"])
+    assert cli.main(["--cli"]) == 0
+    assert formatted(client)[1][-2:] == ("vfat", "KITTY")

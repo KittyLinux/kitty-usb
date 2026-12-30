@@ -12,6 +12,15 @@ from kitty_usb import __version__
 from kitty_usb.checksum import Cancelled, ChecksumError, verify_image
 from kitty_usb.drives import DriveNotFound, find_drive, list_drives
 from kitty_usb.flash import FlashError, flash, preflight
+from kitty_usb.format import (
+    FILESYSTEMS,
+    available_filesystems,
+    clean_label,
+    describe_format,
+    format_drive,
+    format_problems,
+    pick_filesystem,
+)
 from kitty_usb.releases import RELEASES_PAGE, ReleaseError, download, get_release, list_releases, local_isos
 from kitty_usb.udisks import UDisksError
 from kitty_usb.util import download_dir, human_eta, human_rate, human_size
@@ -214,7 +223,7 @@ def cmd_download(args):
     return EXIT_OK
 
 
-def confirm_device(drive, image, assume_yes):
+def confirm_device(drive, action, assume_yes):
     """The one place the user agrees to erase a drive: they must type its device path."""
     print()
     print(c("This will ERASE EVERYTHING on:", RED + BOLD))
@@ -222,7 +231,7 @@ def confirm_device(drive, image, assume_yes):
     print(f"    {human_size(drive.size)}, {drive.device}" + (f", {drive.bus.upper()}" if drive.bus else ""))
     if drive.mountpoints:
         print(f"    mounted at {', '.join(drive.mountpoints)} (will be unmounted)")
-    print(f"and write {os.path.basename(image)} ({human_size(os.path.getsize(image))}) to it.")
+    print(f"and {action}.")
     if assume_yes:
         print(c("--yes given: not asking.", DIM))
         return True
@@ -234,6 +243,10 @@ def confirm_device(drive, image, assume_yes):
     except EOFError:
         return False
     return answer == drive.device
+
+
+def write_action(image):
+    return f"write {os.path.basename(image)} ({human_size(os.path.getsize(image))}) to it"
 
 
 def do_flash(image, drive, args):
@@ -307,10 +320,51 @@ def cmd_flash(args):
     code = check_image_first(image, args)
     if code is not None:
         return code
-    if not confirm_device(drive, image, args.yes):
+    if not confirm_device(drive, write_action(image), args.yes):
         print("Cancelled. Nothing was written.")
         return EXIT_CANCELLED
     return do_flash(image, drive, args)
+
+
+def do_format(drive, fs, label, args):
+    bars = {}
+
+    def progress(phase, done, total):
+        if phase == "erase":
+            bars.setdefault(phase, Progress("Erasing"))(done, total)
+        elif phase == "format":
+            sys.stderr.write("\r\033[K" if sys.stderr.isatty() else "")
+            print(f"Making the {fs.name} filesystem…", file=sys.stderr)
+
+    try:
+        result = format_drive(udisks_client(), drive, fs, label, quick=not args.full, progress=progress,
+                              allow_fixed=args.allow_fixed)
+    except (KeyboardInterrupt, Cancelled):
+        print(file=sys.stderr)
+        err(f"Cancelled. {drive.device} may be empty now: format it again before using it.")
+        return EXIT_CANCELLED
+    print(c("\n✓ Done.", GREEN + BOLD) + f" {result.device} is {result.filesystem}, empty and ready to use.")
+    return EXIT_OK
+
+
+def cmd_format(args):
+    if not args.device:
+        err("Name the drive with --device /dev/sdX. KittyUSB never picks a drive for you. "
+            "See kitty-usb --list-drives.")
+        return EXIT_USAGE
+    client = udisks_client()
+    drive = find_drive(client, args.device, allow_fixed=args.allow_fixed)
+    fs = pick_filesystem(client, args.fs, drive.size)
+    problems = format_problems(drive, fs)
+    if problems:
+        for p in problems:
+            err(p)
+        return EXIT_ERROR
+    label = clean_label(fs, args.label)
+    if not confirm_device(drive, f"format it as {describe_format(fs, label, not args.full)}", args.yes):
+        print("Cancelled. Nothing was erased.")
+        return EXIT_CANCELLED
+    return do_format(drive, fs, label, args)
 
 
 def ask(prompt, choices):
@@ -325,6 +379,40 @@ def ask(prompt, choices):
             return None
 
 
+def ask_drive(image, args):
+    print(c("\n2. Choose the USB drive", BOLD))
+    client = udisks_client()
+    while True:
+        drives = list_drives(client, image=image, allow_fixed=args.allow_fixed)
+        for i, d in enumerate(drives, 1):
+            print(f"  {i}) {d.describe()}")
+        if not drives:
+            print("  No USB drive found. Plug one in.")
+        pick = ask("Number, r to refresh (q quits): ", {str(i) for i in range(1, len(drives) + 1)} | {"r"})
+        if pick is None:
+            return None
+        if pick != "r":
+            return drives[int(pick) - 1]
+
+
+def interactive_format(args):
+    drive = ask_drive(None, args)
+    if drive is None:
+        return EXIT_CANCELLED
+    client = udisks_client()
+    default = pick_filesystem(client, None, drive.size)
+    available = available_filesystems(client)
+    print(c("\n3. Choose the file system", BOLD))
+    for i, fs in enumerate(available, 1):
+        print(f"  {i}) {fs.name}: {fs.hint}" + ("  (suggested)" if fs is default else ""))
+    pick = ask("Number (q quits): ", {str(i) for i in range(1, len(available) + 1)})
+    if pick is None:
+        return EXIT_CANCELLED
+    args.device, args.fs = drive.device, available[int(pick) - 1].key
+    args.label = input("Name for the drive (empty: none): ")
+    return cmd_format(args)
+
+
 def cmd_interactive(args):
     """kitty-usb --cli: a step-by-step text version of the GUI."""
     if not sys.stdin.isatty():
@@ -335,19 +423,21 @@ def cmd_interactive(args):
     print(c("1. Choose an image", BOLD))
     local = local_isos([download_dir(), os.getcwd()])
     options = ["Download the latest KittyLinux"] + [f"{p} ({human_size(s)})" for p, s in local] + [
-        "Another file (type its path)"]
+        "Another file (type its path)", "No image: only format the drive"]
     for i, text in enumerate(options, 1):
         print(f"  {i}) {text}")
     pick = ask("Number (q quits): ", {str(i) for i in range(1, len(options) + 1)})
     if pick is None:
         return EXIT_CANCELLED
     pick = int(pick)
+    if pick == len(options):
+        return interactive_format(args)
     if pick == 1:
         args.download = "latest"
         args.output = None
         cmd_download(args)
         image = args.downloaded
-    elif pick == len(options):
+    elif pick == len(options) - 1:
         image = os.path.expanduser(input("Path to the .iso file: ").strip())
     else:
         image = local[pick - 2][0]
@@ -359,20 +449,9 @@ def cmd_interactive(args):
         return code
 
     # 2. drive
-    print(c("\n2. Choose the USB drive", BOLD))
-    client = udisks_client()
-    while True:
-        drives = list_drives(client, image=image, allow_fixed=args.allow_fixed)
-        for i, d in enumerate(drives, 1):
-            print(f"  {i}) {d.describe()}")
-        if not drives:
-            print("  No USB drive found. Plug one in.")
-        pick = ask("Number, r to refresh (q quits): ", {str(i) for i in range(1, len(drives) + 1)} | {"r"})
-        if pick is None:
-            return EXIT_CANCELLED
-        if pick != "r":
-            drive = drives[int(pick) - 1]
-            break
+    drive = ask_drive(image, args)
+    if drive is None:
+        return EXIT_CANCELLED
 
     # 3. confirm and 4. write
     problems = preflight(image, drive)
@@ -381,7 +460,7 @@ def cmd_interactive(args):
             err(p)
         return EXIT_ERROR
     print(c("\n3. Review", BOLD))
-    if not confirm_device(drive, image, False):
+    if not confirm_device(drive, write_action(image), False):
         print("Cancelled. Nothing was written.")
         return EXIT_CANCELLED
     print(c("\n4. Write and verify", BOLD))
@@ -391,13 +470,15 @@ def cmd_interactive(args):
 def build_parser():
     p = argparse.ArgumentParser(
         prog="kitty-usb",
-        description="KittyUSB writes KittyLinux (or any bootable ISO) to a USB drive and checks it. "
+        description="KittyUSB writes KittyLinux (or any bootable ISO) to a USB drive and checks it, "
+                    "or formats a drive. "
                     "With no options it opens the window.",
         epilog="Examples:\n"
                "  kitty-usb --list-drives\n"
                "  kitty-usb --download latest\n"
                "  kitty-usb --verify ~/Downloads/kittylinux-b001-x86_64.iso\n"
-               "  kitty-usb --flash ~/Downloads/kittylinux-b001-x86_64.iso --device /dev/sdb\n\n"
+               "  kitty-usb --flash ~/Downloads/kittylinux-b001-x86_64.iso --device /dev/sdb\n"
+               "  kitty-usb --format --device /dev/sdb --fs exfat --label MYSTICK\n\n"
                "Exit status: 0 ok, 1 error, 2 usage, 3 checksum mismatch, 130 cancelled.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -411,15 +492,22 @@ def build_parser():
                      help="download a KittyLinux ISO and check it (TAG: like iso-b001 or iso-2026.12.17)")
     act.add_argument("--flash", metavar="ISO", help="write an image to the drive given with --device")
 
+    act.add_argument("--format", action="store_true", help="make the drive given with --device a normal empty drive")
+
     o = p.add_argument_group("options")
-    o.add_argument("--device", metavar="/dev/sdX", help="the whole drive to write to (with --flash)")
+    o.add_argument("--device", metavar="/dev/sdX", help="the whole drive to erase (with --flash or --format)")
+    o.add_argument("--fs", choices=list(FILESYSTEMS),
+                   help="--format: the file system (default: fat32 up to 32 GB, exfat for bigger drives)")
+    o.add_argument("--label", metavar="NAME", help="--format: a name for the drive")
+    o.add_argument("--full", action="store_true", help="--format: overwrite the whole drive first (slow)")
     o.add_argument("--json", action="store_true",
                    help="machine-readable output for --list-drives, --list-isos, --verify")
     o.add_argument("--all", action="store_true", help="--list-drives: also show hidden disks and why")
     o.add_argument("--checksum", metavar="FILE|HEX", help="SHA-256 file or value to check against")
     o.add_argument("--offline", action="store_true", help="don't ask GitHub for the release checksum")
     o.add_argument("--output", metavar="DIR", help="--download: where to save (default: your Downloads folder)")
-    o.add_argument("--yes", action="store_true", help="--flash: don't ask to confirm (the drive must still be named)")
+    o.add_argument("--yes", action="store_true",
+                   help="--flash, --format: don't ask to confirm (the drive must still be named)")
     o.add_argument("--no-verify", action="store_true", help="--flash: don't read the drive back after writing")
     o.add_argument("--no-power-off", action="store_true", help="--flash: leave the drive powered on")
     o.add_argument("--skip-checksum", action="store_true", help="--flash: write even if the image can't be checked")
@@ -431,14 +519,17 @@ def build_parser():
 def wants_gui(args):
     if args.gui:
         return True
-    return not any((args.cli, args.list_drives, args.list_isos, args.verify, args.download, args.flash))
+    return not any((args.cli, args.list_drives, args.list_isos, args.verify, args.download, args.flash,
+                    args.format))
 
 
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.device and not args.flash:
-        parser.error("--device only goes with --flash")
+    if args.device and not (args.flash or args.format):
+        parser.error("--device only goes with --flash or --format")
+    if (args.fs or args.label or args.full) and not args.format:
+        parser.error("--fs, --label and --full only go with --format")
     print_banner(args)
     if wants_gui(args):
         if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")) and not args.gui:
@@ -450,6 +541,7 @@ def main(argv=None):
     commands = [
         (args.cli, cmd_interactive), (args.list_drives, cmd_list_drives), (args.list_isos, cmd_list_isos),
         (args.verify, cmd_verify), (args.download, cmd_download), (args.flash, cmd_flash),
+        (args.format, cmd_format),
     ]
     command = next(fn for flag, fn in commands if flag)
     try:

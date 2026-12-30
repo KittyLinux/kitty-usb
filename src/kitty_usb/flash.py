@@ -49,7 +49,7 @@ def preflight(image, drive):
 
 
 def recheck(client, chosen, image, **kwargs):
-    """Looks the drive up again just before writing: same drive, still safe.
+    """Looks the drive up again just before writing: same drive, still safe. image is None for formatting.
 
     Guards against the stick being swapped for another one (which may get the same
     /dev/sdX name) between choosing and confirming.
@@ -60,13 +60,16 @@ def recheck(client, chosen, image, **kwargs):
         raise FlashError(f"{chosen.device} is gone. Plug the drive in again and choose it again.") from err
     if current.identity() != chosen.identity():
         raise FlashError(f"{chosen.device} is now a different drive ({current.describe()}). Choose it again.")
-    problems = preflight(image, current)
+    if image is None:
+        problems = [] if current.eligible else [f"{current.describe()} can't be used: {current.refusal}."]
+    else:
+        problems = preflight(image, current)
     if problems:
         raise FlashError(" ".join(problems))
     return current
 
 
-def _write_all(fd, data):
+def write_all(fd, data):
     view = memoryview(data)
     while view:
         n = os.write(fd, view)
@@ -82,7 +85,7 @@ def _drop_cache(fd):
         pass
 
 
-def _unmount_all(client, drive):
+def unmount_all(client, drive):
     """Unmounts every mounted filesystem on the drive (fresh look, the desktop may have automounted)."""
     objects = client.managed_objects()
     for part in drive.partitions:
@@ -102,7 +105,7 @@ def write_image(client, drive, image, progress=None, cancel=None):
             while chunk := src.read(CHUNK):
                 if cancel is not None and cancel.is_set():
                     raise Cancelled()
-                _write_all(fd, chunk)
+                write_all(fd, chunk)
                 h.update(chunk)
                 done += len(chunk)
                 since_sync += len(chunk)
@@ -154,7 +157,7 @@ def flash(client, drive, image, progress=None, cancel=None, verify=True, power_o
     if progress:
         progress("prepare", 0, 1)
     drive = recheck(client, drive, image, **find_kwargs)
-    _unmount_all(client, drive)
+    unmount_all(client, drive)
 
     written = write_image(client, drive, image, progress, cancel)
     size = os.path.getsize(image)
@@ -179,7 +182,7 @@ def flash(client, drive, image, progress=None, cancel=None, verify=True, power_o
         try:
             time.sleep(1)  # let udev settle; the desktop may automount the new partitions
             refreshed = find_drive(client, drive.device, **find_kwargs)
-            _unmount_all(client, refreshed)
+            unmount_all(client, refreshed)
             if drive.can_power_off:
                 client.power_off(drive.object_path)
                 powered_off = True

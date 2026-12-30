@@ -19,7 +19,9 @@ from kitty_usb.udisks import (
 )
 from kitty_usb.util import human_size, zstr
 
-SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi", "/efi", "/usr", "/var", "/home")
+# The last four are where live systems (Arch, Fedora, Debian, Ubuntu) keep the USB stick they run from
+SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi", "/efi", "/usr", "/var", "/home",
+                 "/run/archiso/bootmnt", "/run/initramfs/live", "/run/live/medium", "/cdrom")
 SYSFS_BLOCK = "/sys/class/block"
 
 REASON_SYSTEM = "holds your running system (/, /boot or swap)"

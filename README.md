@@ -5,7 +5,7 @@
 
 KittyUSB downloads the newest [KittyLinux](https://github.com/KittyLinux/kittylinux) ISO (or takes any bootable
 ISO you already have), checks its SHA-256, writes it to a USB drive, reads it back to verify it, and powers the
-drive off so it's safe to unplug. It works on KittyLinux, Arch, Ubuntu, Debian, Fedora and any other
+drive off so it's safe to unplug. It can also format a drive. It works on KittyLinux, Arch, Ubuntu, Debian, Fedora and any other
 distribution with udisks2.
 
 It's built to be hard to get wrong:
@@ -15,23 +15,34 @@ It's built to be hard to get wrong:
   file itself is stored on.
 - **Nothing is picked for you.** You choose the drive, then confirm it by its model, size and device path. In the
   terminal you type the device path (`/dev/sdb`) to confirm.
-- **The drive is checked again right before writing**, so a stick swapped for another one with the same `/dev/sdX`
+- **The drive is checked again right before writing or formatting**, so a stick swapped for another one with the same `/dev/sdX`
   name is caught.
 - **No root.** KittyUSB runs as you. udisks2 opens the drive for writing after polkit asks for your password
-  (`OpenForRestore`), so only that one write is privileged.
+  (`OpenForRestore`), so only that one write is privileged. It also does the formatting.
 - **Checksums, twice.** The ISO is checked against its `.sha256` file. A KittyLinux ISO is also checked against the
   checksum published with its GitHub release, so a swapped ISO with a swapped `.sha256` next to it is still caught.
   After writing, the drive is read back and compared with what was written.
 
 ## The window
 
-Run `kitty-usb` and follow the four steps: **Image › Drive › Review › Write**.
+Run `kitty-usb`. Everything is on one page:
 
-1. **Image**: download the latest KittyLinux, or choose an `.iso` file. Its checksum is checked right away.
-2. **Drive**: plugged-in USB drives appear by themselves. *Hidden disks* lists every other disk and why it's hidden.
-3. **Review**: the image and the exact drive that will be erased, then **Erase and write…** and a last confirmation.
-4. **Write**: progress, speed and time left, then the read-back check. When it says the drive is powered off,
-   unplug it.
+1. **Device:** choose the USB drive. Drives show up by themselves when you plug them in.
+2. **Boot selection:** what goes on it.
+   - *Newest KittyLinux* finds the newest release on GitHub, downloads it and checks it.
+   - *Choose an ISO file…* takes any bootable `.iso` or `.img`. **Check** compares it with its checksum.
+   - *No image: format only* makes a normal empty drive.
+3. **Format options** (only for *format only*): a name for the drive, the file system and quick format.
+4. **START** asks once more, with the drive's name and size, before anything is erased.
+
+| File system | Good for |
+| --- | --- |
+| FAT32 | Works everywhere. Files up to 4 GB. |
+| exFAT | Windows, macOS and Linux, with big files. |
+| ext4 | Linux only. |
+
+Only file systems whose tools are installed are offered (`dosfstools`, `exfatprogs`, `e2fsprogs`). Without *Quick
+format*, the whole drive is overwritten first, which can take hours on a big one.
 
 ## The command line
 
@@ -43,6 +54,7 @@ kitty-usb --list-isos [--json]             KittyLinux releases on GitHub and ISO
 kitty-usb --verify IMAGE.iso [--json]      check an image's SHA-256
 kitty-usb --download latest [--output DIR] download the newest KittyLinux ISO and check it
 kitty-usb --flash IMAGE.iso --device /dev/sdX
+kitty-usb --format --device /dev/sdX [--fs fat32|exfat|ext4] [--label NAME] [--full]
 kitty-usb --help | --version
 ```
 
@@ -62,6 +74,14 @@ Options for `--flash`:
 | `--no-power-off` | Leave the drive powered on afterwards. |
 | `--allow-fixed` | Also allow non-removable, non-USB disks. Never the system disk. |
 
+Options for `--format` (`--device`, `--yes` and `--allow-fixed` work the same way):
+
+| Option | Meaning |
+| --- | --- |
+| `--fs fat32\|exfat\|ext4` | The file system. Default: FAT32 for drives up to 32 GB, exFAT for bigger ones. |
+| `--label NAME` | A name for the drive. Up to 11 characters for FAT32, 15 for exFAT, 16 for ext4. |
+| `--full` | Overwrite the whole drive with zeros first. |
+
 Exit status: `0` ok, `1` error, `2` usage, `3` checksum mismatch, `130` cancelled.
 
 Example:
@@ -71,6 +91,7 @@ $ kitty-usb --list-drives
 ● /dev/sdb         16.0 GB  SanDisk Cruzer Blade  [usb]
 $ kitty-usb --download latest
 $ kitty-usb --flash ~/Downloads/kittylinux-b001-x86_64.iso --device /dev/sdb
+$ kitty-usb --format --device /dev/sdb --fs exfat --label MYSTICK
 ```
 
 ## Install
@@ -116,16 +137,18 @@ python3 -m venv --system-site-packages .venv
 ```
 
 The tests use a fake udisks2 (`tests/fakes.py`) whose "drives" are temporary files. They never open a real disk.
+The window tests open real windows, so they only run with `KITTY_USB_GUI_TESTS=1`.
 
 Code layout (`src/kitty_usb/`):
 
 | File | What it does |
 | --- | --- |
-| `udisks.py` | The only code that talks to D-Bus: listing objects, OpenForRestore/OpenForBackup, unmount, power off. |
+| `udisks.py` | The only code that talks to D-Bus: listing objects, OpenForRestore/OpenForBackup, formatting, unmount, power off. |
 | `drives.py` | Turns udisks2 objects into drives and decides which ones are safe. Finds the system disks from `/proc` and `/sys`. |
 | `checksum.py` | SHA-256 files and checks. |
 | `releases.py` | KittyLinux releases on GitHub (tags like `iso-b001` or `iso-2026.12.17`) and downloading. |
 | `flash.py` | Last checks, then write, read back and power off. |
+| `format.py` | Partition table, file system and label for *format only*. |
 | `cli.py`, `gui.py` | The command line and the GTK 4 + libadwaita window. Both use the same backend. |
 
 ## License

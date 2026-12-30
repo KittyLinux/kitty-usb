@@ -3,10 +3,10 @@
 Type=Application
 Name=KittyUSB
 GenericName=USB Image Writer
-Comment=Make a bootable KittyLinux USB drive
+Comment=Write KittyLinux or any ISO to a USB drive, or format it
 Exec=kitty-usb
 Icon=drive-removable-media
 Terminal=false
 Categories=System;Utility;GTK;
-Keywords=usb;iso;flash;bootable;installer;kittylinux;
+Keywords=usb;iso;flash;format;bootable;installer;kittylinux;
 StartupNotify=true
