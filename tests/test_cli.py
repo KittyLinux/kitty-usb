@@ -11,6 +11,7 @@ from conftest import MOUNTINFO, SWAPS
 from fakes import B, FakeClient, typical_machine
 
 from kitty_usb import cli, drives
+from kitty_usb.releases import Release
 
 DATA = b"kitty" * 10000
 SHA = hashlib.sha256(DATA).hexdigest()
@@ -43,7 +44,7 @@ def test_version(capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["--version"])
     assert e.value.code == 0
-    assert "kitty-usb 0.1.1" in capsys.readouterr().out
+    assert "kitty-usb 0.2.0" in capsys.readouterr().out
 
 
 def test_help_lists_the_commands(capsys):
@@ -150,7 +151,7 @@ def test_banner_is_pink_on_a_colour_terminal(monkeypatch):
     out = FakeTTY()
     cli.print_banner(cli.build_parser().parse_args(["--list-drives"]), out)
     text = out.getvalue()
-    assert cli.PINK in text and "|___/" in text and "v0.1.1" in text
+    assert cli.PINK in text and "|___/" in text and "v0.2.0" in text
     plain = cli.render_banner(False)
     assert max(len(line) for line in plain.splitlines()) < 80
     assert "\033[" not in plain
@@ -224,3 +225,50 @@ def test_interactive_format(fake, monkeypatch, tmp_path, capsys):
     tty(monkeypatch, ["3", "1", "1", "kitty", "/dev/sdb"])
     assert cli.main(["--cli"]) == 0
     assert formatted(client)[1][-2:] == ("vfat", "KITTY")
+
+
+def release(edition):
+    return Release("iso-b001", "2027-01-05", "KittyLinux b001", "", False, f"kittylinux-b001-{edition}-x86_64.iso",
+                   "https://archive.org/x.iso", 2_000_000_000, "", "", edition, edition.title(), f"about {edition}")
+
+
+def test_list_isos_shows_the_editions(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "newest_editions", lambda: [release("plasma"), release("deck")])
+    monkeypatch.setattr(cli, "list_releases", lambda: [])
+    monkeypatch.setattr(cli, "local_isos", lambda folders: [])
+    assert cli.main(["--list-isos"]) == 0
+    out = capsys.readouterr().out
+    assert "KittyLinux b001, the newest" in out and "deck" in out and "about deck" in out
+    assert cli.main(["--list-isos", "--json"]) == 0
+    assert [e["edition"] for e in json.loads(capsys.readouterr().out)["editions"]] == ["plasma", "deck"]
+
+
+def test_download_an_edition(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr("kitty_usb.releases.newest_editions", lambda get: [release("plasma"), release("deck")])
+    got = []
+    monkeypatch.setattr(cli, "download", lambda rel, dest, progress, on_source: got.append(rel.edition) or "x.iso")
+    assert cli.main(["--download", "latest", "--edition", "deck", "--output", str(tmp_path)]) == 0
+    assert cli.main(["--download", "latest", "--output", str(tmp_path)]) == 0
+    assert got == ["deck", "plasma"]
+    assert cli.main(["--download", "latest", "--edition", "nope"]) == cli.EXIT_ERROR
+    assert "no 'nope' edition" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--list-isos", "--edition", "deck"])
+    assert e.value.code == 2
+
+
+def test_flash_an_iso_in_parts(fake, tmp_path, capsys):
+    client, _image, stick = fake
+    for n in (1, 2):
+        (tmp_path / f"custom.iso.{n:03d}").write_bytes(DATA[(n - 1) * 30_000:n * 30_000])
+    first = str(tmp_path / "custom.iso.001")
+    assert cli.main(["--verify", first, "--offline"]) == 0
+    assert cli.main(["--flash", first, "--device", "/dev/sdb", "--offline", "--yes"]) == 0
+    assert stick.read_bytes() == DATA
+    assert "write custom.iso (50.0 kB)" in capsys.readouterr().out
+    (tmp_path / "custom.iso.003").write_bytes(b"x")
+    os.remove(tmp_path / "custom.iso.002")
+    client.calls.clear()
+    assert cli.main(["--flash", first, "--device", "/dev/sdb", "--offline", "--yes"]) == cli.EXIT_ERROR
+    assert "custom.iso.002" in capsys.readouterr().err
+    assert not [c for c in client.calls if c[0].startswith("open_")]

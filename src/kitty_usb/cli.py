@@ -21,7 +21,16 @@ from kitty_usb.format import (
     format_problems,
     pick_filesystem,
 )
-from kitty_usb.releases import RELEASES_PAGE, ReleaseError, download, get_release, list_releases, local_isos
+from kitty_usb.image import ImageError, image_name, image_size
+from kitty_usb.releases import (
+    RELEASES_PAGE,
+    ReleaseError,
+    download,
+    get_release,
+    list_releases,
+    local_isos,
+    newest_editions,
+)
 from kitty_usb.udisks import UDisksError
 from kitty_usb.util import download_dir, human_eta, human_rate, human_size
 
@@ -84,6 +93,7 @@ class Progress:
     def __init__(self, label):
         self.label = label
         self.start = time.monotonic()
+        self.first = None  # a continued download doesn't start at 0
         self.last = 0.0
         self.tty = sys.stderr.isatty()
         self.shown = -1
@@ -94,7 +104,8 @@ class Progress:
             return
         self.last = now
         pct = 100 * done / total if total else 100
-        rate = done / max(now - self.start, 1e-6)
+        self.first = done if self.first is None or done < self.first else self.first
+        rate = (done - self.first) / max(now - self.start, 1e-6)
         eta = (total - done) / rate if rate and total else None
         if self.tty:
             width = 28
@@ -146,26 +157,33 @@ def cmd_list_drives(args):
 def cmd_list_isos(args):
     folders = [download_dir(), os.getcwd()]
     local = local_isos(folders)
-    remote, problem = [], None
+    editions, remote, problem = [], [], None
     try:
+        editions = newest_editions()
         remote = list_releases()
     except ReleaseError as e:
         problem = str(e)
     if args.json:
         print(json.dumps({
+            "editions": [e.to_json() for e in editions],
             "releases": [r.to_json() for r in remote],
             "local": [{"path": p, "size": s} for p, s in local],
             "error": problem,
         }, indent=2))
         return EXIT_OK if not problem else EXIT_ERROR
-    print(c("KittyLinux releases", BOLD) + c(f"  ({RELEASES_PAGE})", DIM))
+    if editions:
+        print(c(f"KittyLinux {editions[0].version}, the newest", BOLD))
+        for e in editions:
+            about = c(f"  {e.about}", DIM) if e.about else ""
+            print(f"  {e.edition:<10} {human_size(e.iso_size):>7}  {e.edition_name}{about}")
+        print()
+    print(c("KittyLinux releases on GitHub", BOLD) + c(f"  ({RELEASES_PAGE})", DIM))
     if problem:
         warn(problem)
     elif not remote:
         print("  none yet")
-    for i, r in enumerate(remote):
-        latest = c("  latest", PINK) if i == 0 else ""
-        print(f"  {r.tag:<16} {r.iso_name}  {human_size(r.iso_size)}{latest}")
+    for r in remote:
+        print(f"  {r.tag:<16} {r.iso_name}  {human_size(r.iso_size)}")
     print(c("\nISO files on this computer", BOLD) + c(f"  ({', '.join(dict.fromkeys(folders))})", DIM))
     if not local:
         print("  none found")
@@ -211,12 +229,21 @@ def cmd_verify(args):
 
 
 def cmd_download(args):
-    release = get_release(args.download)
+    release = get_release(args.download, edition=args.edition)
     dest = args.output or download_dir()
-    print(f"{c('KittyLinux', PINK + BOLD)} {release.tag}: {release.iso_name} ({human_size(release.iso_size)})")
+    print(f"{c('KittyLinux', PINK + BOLD)} {release.version} {release.edition_name}: "
+          f"{release.iso_name} ({human_size(release.iso_size)})")
     print(f"Saving to {dest}")
     bar = Progress("Download")
-    path = download(release, dest, progress=bar)
+
+    def on_source(name, problem):
+        if problem:
+            sys.stderr.write("\r\033[K" if sys.stderr.isatty() else "")
+            print(f"{problem} Using {name} instead.", file=sys.stderr)
+        else:
+            print(f"From {name}.", file=sys.stderr)
+
+    path = download(release, dest, progress=bar, on_source=on_source)
     bar.done("checksum matches the release")
     print(path)
     args.downloaded = path
@@ -246,7 +273,7 @@ def confirm_device(drive, action, assume_yes):
 
 
 def write_action(image):
-    return f"write {os.path.basename(image)} ({human_size(os.path.getsize(image))}) to it"
+    return f"write {image_name(image)} ({human_size(image_size(image))}) to it"
 
 
 def do_flash(image, drive, args):
@@ -433,6 +460,14 @@ def cmd_interactive(args):
     if pick == len(options):
         return interactive_format(args)
     if pick == 1:
+        editions = newest_editions()
+        if len(editions) > 1:
+            for i, e in enumerate(editions, 1):
+                print(f"  {i}) {e.edition_name}" + (f": {e.about}" if e.about else ""))
+            pick = ask("Which edition? (q quits): ", {str(i) for i in range(1, len(editions) + 1)})
+            if pick is None:
+                return EXIT_CANCELLED
+            args.edition = editions[int(pick) - 1].edition
         args.download = "latest"
         args.output = None
         cmd_download(args)
@@ -476,6 +511,7 @@ def build_parser():
         epilog="Examples:\n"
                "  kitty-usb --list-drives\n"
                "  kitty-usb --download latest\n"
+               "  kitty-usb --download latest --edition deck\n"
                "  kitty-usb --verify ~/Downloads/kittylinux-b001-x86_64.iso\n"
                "  kitty-usb --flash ~/Downloads/kittylinux-b001-x86_64.iso --device /dev/sdb\n"
                "  kitty-usb --format --device /dev/sdb --fs exfat --label MYSTICK\n\n"
@@ -486,7 +522,8 @@ def build_parser():
     act.add_argument("--gui", action="store_true", help="open the window (the default)")
     act.add_argument("--cli", action="store_true", help="step-by-step text mode")
     act.add_argument("--list-drives", action="store_true", help="show USB drives you can write to")
-    act.add_argument("--list-isos", action="store_true", help="show KittyLinux releases and ISO files on this computer")
+    act.add_argument("--list-isos", action="store_true",
+                     help="show KittyLinux editions, releases and ISO files on this computer")
     act.add_argument("--verify", metavar="ISO", help="check an image's SHA-256")
     act.add_argument("--download", metavar="latest|TAG",
                      help="download a KittyLinux ISO and check it (TAG: like iso-b001 or iso-2026.12.17)")
@@ -496,6 +533,8 @@ def build_parser():
 
     o = p.add_argument_group("options")
     o.add_argument("--device", metavar="/dev/sdX", help="the whole drive to erase (with --flash or --format)")
+    o.add_argument("--edition", metavar="ID",
+                   help="--download: which edition, like deck or nvidia (default: the first in --list-isos)")
     o.add_argument("--fs", choices=list(FILESYSTEMS),
                    help="--format: the file system (default: fat32 up to 32 GB, exfat for bigger drives)")
     o.add_argument("--label", metavar="NAME", help="--format: a name for the drive")
@@ -530,6 +569,8 @@ def main(argv=None):
         parser.error("--device only goes with --flash or --format")
     if (args.fs or args.label or args.full) and not args.format:
         parser.error("--fs, --label and --full only go with --format")
+    if args.edition and not args.download:
+        parser.error("--edition only goes with --download")
     print_banner(args)
     if wants_gui(args):
         if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")) and not args.gui:
@@ -549,7 +590,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return EXIT_CANCELLED
-    except (ChecksumError, ReleaseError, FlashError, DriveNotFound, UDisksError) as e:
+    except (ChecksumError, ReleaseError, FlashError, ImageError, DriveNotFound, UDisksError) as e:
         if isinstance(e, UDisksError) and e.dismissed:
             err("Cancelled at the password prompt. Nothing was written.")
             return EXIT_CANCELLED

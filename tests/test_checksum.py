@@ -140,3 +140,9 @@ def test_verify_with_hex_and_file_arguments(iso, tmp_path):
 def test_verify_missing_file():
     with pytest.raises(c.ChecksumError):
         c.verify_image("/nonexistent.iso")
+
+
+@pytest.mark.parametrize("edition", ["deck", "nvidia", "something-new", "gen2"])
+def test_kittylinux_tag_of_an_edition(edition):
+    assert c.kittylinux_tag(f"/x/kittylinux-b001-{edition}-x86_64.iso") == "iso-b001"
+    assert c.kittylinux_tag(f"/x/kittylinux-b001-{edition}-x86_64.iso\n") is None

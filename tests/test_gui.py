@@ -8,6 +8,7 @@ KITTY_USB_GUI_TESTS=1 python3 -m pytest tests/test_gui.py
 import hashlib
 import os
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -43,7 +44,7 @@ def app():
 @pytest.fixture
 def make(app, tmp_path, monkeypatch):
     monkeypatch.setattr(gui, "download_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(gui, "list_releases", lambda: [RELEASE])
+    monkeypatch.setattr(gui, "newest_editions", lambda: [RELEASE])
     monkeypatch.setattr("kitty_usb.releases.fetch_release_checksum", lambda tag, name: SHA)
     monkeypatch.setattr("kitty_usb.flash.time.sleep", lambda s: None)
     stick = tmp_path / "fake-sdb"
@@ -99,7 +100,7 @@ def test_nothing_is_picked_and_unsafe_disks_are_hidden(make):
 def test_newest_kittylinux_is_downloaded_and_written(make, monkeypatch, tmp_path):
     w, _client, stick = make()
 
-    def download(release, folder, progress, cancel):
+    def download(release, folder, progress, cancel, on_source):
         (tmp_path / release.iso_name).write_bytes(ISO)
         progress(len(ISO), len(ISO))
         return str(tmp_path / release.iso_name)
@@ -114,7 +115,7 @@ def test_newest_kittylinux_is_downloaded_and_written(make, monkeypatch, tmp_path
 def test_failed_download_writes_nothing(make, monkeypatch):
     w, client, _stick = make()
 
-    def download(*_a):
+    def download(*_a, **_k):
         raise ReleaseError("no internet")
     monkeypatch.setattr(gui, "download", download)
     w.device_list.set_selected(1)
@@ -209,9 +210,64 @@ def test_cancel(make, monkeypatch):
 
 
 def test_no_internet(make, monkeypatch):
-    monkeypatch.setattr(gui, "list_releases", lambda: (_ for _ in ()).throw(ReleaseError("Are you online?")))
+    monkeypatch.setattr(gui, "newest_editions", lambda: (_ for _ in ()).throw(ReleaseError("Are you online?")))
     w, _client, _stick = make()
     w.device_list.set_selected(1)
     assert "online" in w.status.get_label() and not w.start.get_sensitive()
     pick(w, gui.FORMAT)
     assert w.start.get_sensitive()
+
+
+def test_editions(make, monkeypatch):
+    w, _client, _stick = make()
+    assert not w.edition_field.get_visible()  # nothing to choose with one edition
+    plasma = replace(RELEASE, edition="plasma", edition_name="KDE Plasma",
+                     iso_name="kittylinux-b001-plasma-x86_64.iso")
+    deck = replace(RELEASE, edition="deck", edition_name="Deck", about="for handhelds", iso_size=900_000,
+                   iso_name="kittylinux-b001-deck-x86_64.iso")
+    monkeypatch.setattr(gui, "newest_editions", lambda: [plasma, deck])
+    w, _client, _stick = make()
+    assert w.edition_field.get_visible() and texts(w.edition_list) == ["KDE Plasma", "Deck: for handhelds"]
+    assert w.release is plasma and w.edition_list.get_selected() == 0
+    w.edition_list.set_selected(1)
+    assert texts(w.boot_list)[0] == "Newest KittyLinux: b001 (900.0 kB)"
+    w.device_list.set_selected(1)
+    assert "KittyLinux b001 Deck" in start(w, "cancel")
+    pick(w, gui.FORMAT)
+    assert not w.edition_field.get_visible()
+
+
+def test_an_iso_in_parts(make, tmp_path):
+    w, client, stick = make()
+    for n, piece in enumerate((ISO[:200_000], ISO[200_000:400_000], ISO[400_000:]), 1):
+        (tmp_path / f"big.iso.{n:03d}").write_bytes(piece)
+    (tmp_path / "big.iso.sha256").write_text(f"{SHA}  big.iso\n")
+    w.set_image(str(tmp_path / "big.iso.001"))
+    assert "big.iso" in texts(w.boot_list)
+    w.device_list.set_selected(1)
+    assert "big.iso will be written" in start(w)
+    wait_for(lambda: w.status.get_label().startswith("Done"))
+    assert stick.read_bytes() == ISO
+    (tmp_path / "big.iso.002").unlink()
+    client.calls.clear()
+    w.start.emit("clicked")
+    assert "big.iso.002" in w.status.get_label() and erased(client) == []
+
+
+def test_the_source_is_shown(make, monkeypatch, tmp_path):
+    w, _client, _stick = make()
+    seen = []
+    monkeypatch.setattr(w, "say", lambda text, fraction=None: seen.append(text))
+
+    def download(release, folder, progress, cancel, on_source):
+        on_source("the Internet Archive", "")
+        on_source("GitHub", "It's too slow.")
+        progress(1000, len(ISO))
+        (tmp_path / release.iso_name).write_bytes(ISO)
+        return str(tmp_path / release.iso_name)
+    monkeypatch.setattr(gui, "download", download)
+    w.device_list.set_selected(1)
+    start(w)
+    wait_for(lambda: any(t.startswith("Done") for t in seen))
+    assert "Connecting to the Internet Archive…" in seen
+    assert any(t.startswith("Downloading from GitHub: 0%") for t in seen)

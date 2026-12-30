@@ -29,8 +29,10 @@ Run `kitty-usb`. Everything is on one page:
 
 1. **Device:** choose the USB drive. Drives show up by themselves when you plug them in.
 2. **Boot selection:** what goes on it.
-   - *Newest KittyLinux* finds the newest release on GitHub, downloads it and checks it.
-   - *Choose an ISO file…* takes any bootable `.iso` or `.img`. **Check** compares it with its checksum.
+   - *Newest KittyLinux* finds the newest version, downloads it and checks it. When it comes in several editions,
+     like Deck or Server, you choose one below it.
+   - *Choose an ISO file…* takes any bootable `.iso` or `.img`. **Check** compares it with its checksum. For an ISO in
+     parts, choose the first one (`.iso.001`) with the others next to it.
    - *No image: format only* makes a normal empty drive.
 3. **Format options** (only for *format only*): a name for the drive, the file system and quick format.
 4. **START** asks once more, with the drive's name and size, before anything is erased.
@@ -50,16 +52,24 @@ format*, the whole drive is overwritten first, which can take hours on a big one
 kitty-usb                                  open the window
 kitty-usb --cli                            step-by-step text mode
 kitty-usb --list-drives [--all] [--json]   USB drives you can write to (--all: every disk, and why it's hidden)
-kitty-usb --list-isos [--json]             KittyLinux releases on GitHub and ISO files on this computer
+kitty-usb --list-isos [--json]             KittyLinux editions and releases, and ISO files on this computer
 kitty-usb --verify IMAGE.iso [--json]      check an image's SHA-256
-kitty-usb --download latest [--output DIR] download the newest KittyLinux ISO and check it
+kitty-usb --download latest [--edition ID] [--output DIR]
+                                           download the newest KittyLinux ISO and check it
 kitty-usb --flash IMAGE.iso --device /dev/sdX
 kitty-usb --format --device /dev/sdX [--fs fat32|exfat|ext4] [--label NAME] [--full]
 kitty-usb --help | --version
 ```
 
 `--download` also takes a release tag, like `--download iso-b001`. The letter is `a` (alpha), `b` (beta) or `r` (release).
-The first releases have a date instead, like `iso-2026.12.17`. Downloads go to your Downloads folder.
+The first releases have a date instead, like `iso-2026.12.17`. Downloads go to your Downloads folder. A download that
+stops goes on where it was when you start it again.
+
+The newest version and its editions come from KittyLinux's website
+([`downloads.json`](https://kittylinux.github.io/kittylinux/downloads.json)), or from GitHub releases when that list
+isn't there. The ISO comes from the Internet Archive; if that doesn't work or is very slow, KittyUSB goes on with the
+copy on GitHub, which may be in parts. ISOs are only downloaded over https from those two, and their size and checksum
+must match before they're used.
 
 Options for `--flash`:
 
@@ -145,8 +155,9 @@ Code layout (`src/kitty_usb/`):
 | --- | --- |
 | `udisks.py` | The only code that talks to D-Bus: listing objects, OpenForRestore/OpenForBackup, formatting, unmount, power off. |
 | `drives.py` | Turns udisks2 objects into drives and decides which ones are safe. Finds the system disks from `/proc` and `/sys`. |
+| `image.py` | Reads an ISO in parts (`.iso.001`, `.iso.002`, …) as one file. |
 | `checksum.py` | SHA-256 files and checks. |
-| `releases.py` | KittyLinux releases on GitHub (tags like `iso-b001` or `iso-2026.12.17`) and downloading. |
+| `releases.py` | The newest KittyLinux and its editions, GitHub releases (tags like `iso-b001`), and downloading. |
 | `flash.py` | Last checks, then write, read back and power off. |
 | `format.py` | Partition table, file system and label for *format only*. |
 | `cli.py`, `gui.py` | The command line and the GTK 4 + libadwaita window. Both use the same backend. |

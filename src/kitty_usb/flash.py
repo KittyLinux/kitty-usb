@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from kitty_usb.checksum import Cancelled
 from kitty_usb.drives import DriveNotFound, find_drive
+from kitty_usb.image import ImageError, image_size, open_image
 
 CHUNK = 4 * 1024 * 1024
 SYNC_EVERY = 64 * 1024 * 1024  # flush often so the progress bar shows what really reached the drive
@@ -40,7 +41,10 @@ def preflight(image, drive):
     if not os.path.isfile(image):
         problems.append(f"{image} is not a file.")
         return problems
-    size = os.path.getsize(image)
+    try:
+        size = image_size(image)
+    except ImageError as err:
+        return [*problems, str(err)]
     if size == 0:
         problems.append(f"{image} is empty.")
     if drive.size and size > drive.size:
@@ -96,12 +100,12 @@ def unmount_all(client, drive):
 
 def write_image(client, drive, image, progress=None, cancel=None):
     """Raw-writes the image to the whole drive; returns the SHA-256 of what was written."""
-    total = os.path.getsize(image)
+    total = image_size(image)
     fd = client.open_for_restore(drive.block_path)
     h = hashlib.sha256()
     done = since_sync = 0
     try:
-        with open(image, "rb") as src:
+        with open_image(image) as src:
             while chunk := src.read(CHUNK):
                 if cancel is not None and cancel.is_set():
                     raise Cancelled()
@@ -160,7 +164,7 @@ def flash(client, drive, image, progress=None, cancel=None, verify=True, power_o
     unmount_all(client, drive)
 
     written = write_image(client, drive, image, progress, cancel)
-    size = os.path.getsize(image)
+    size = image_size(image)
 
     verified = False
     if verify:

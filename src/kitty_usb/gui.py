@@ -25,7 +25,8 @@ from kitty_usb.format import (  # noqa: E402
     format_drive,
     format_problems,
 )
-from kitty_usb.releases import download, list_releases  # noqa: E402
+from kitty_usb.image import ImageError, image_key, image_name  # noqa: E402
+from kitty_usb.releases import download, newest_editions, pick_edition  # noqa: E402
 from kitty_usb.udisks import UDisksError  # noqa: E402
 from kitty_usb.util import download_dir, human_eta, human_rate, human_size  # noqa: E402
 
@@ -38,6 +39,7 @@ progressbar > trough > progress { background-color: #ff5faf; }
 """
 
 NEWEST, FILE, BROWSE, FORMAT = "newest", "file", "browse", "format"
+IMAGE_FILES = ("*.iso", "*.img", "*.iso.001", "*.img.001")
 
 
 def in_thread(work, done, *args):
@@ -106,11 +108,11 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app, client=None):
         super().__init__(application=app, title="KittyUSB", default_width=460, resizable=False)
         self.client, self.client_error = client, ""
-        self.mode, self.image, self.release, self.release_error = NEWEST, None, None, ""
+        self.mode, self.image, self.editions, self.release, self.release_error = NEWEST, None, [], None, ""
         self.drives, self.drive, self.filesystems = [], None, []
-        self.checked = {}  # (path, size, mtime) → VerifyResult
+        self.checked = {}  # (path, size, mtime) of its files → VerifyResult
         self.cancel, self.busy, self.updating, self.fs_chosen = None, False, False, False
-        self.phase, self.phase_start = None, 0.0
+        self.phase, self.phase_start, self.phase_first, self.source = None, 0.0, 0, ""
 
         self.build()
         self.connect("close-request", self.on_close_request)
@@ -130,6 +132,9 @@ class Window(Adw.ApplicationWindow):
         self.boot_list.connect("notify::selected", self.on_boot)
         self.check_button = Gtk.Button(label="Check", tooltip_text="Compare the ISO with its checksum")
         self.check_button.connect("clicked", self.on_check)
+        self.edition_list = dropdown()
+        self.edition_list.connect("notify::selected", self.on_edition)
+        self.edition_field = field("Edition", self.edition_list)
         self.verify_box = Gtk.CheckButton(label="Check the drive after writing", active=True)
         self.power_box = Gtk.CheckButton(label="Power off the drive when done", active=True)
 
@@ -160,7 +165,8 @@ class Window(Adw.ApplicationWindow):
         self.format_options.append(self.quick_box)
         self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         for w in (section("Drive"), field("Device", self.device_list),
-                  field("Boot selection", row(self.boot_list, self.check_button)), self.boot_options,
+                  field("Boot selection", row(self.boot_list, self.check_button)),
+                  self.edition_field, self.boot_options,
                   section("Format options"), self.format_options):
             self.controls.append(w)
 
@@ -177,6 +183,7 @@ class Window(Adw.ApplicationWindow):
     def update(self):
         """Turns controls on and off to match what's selected."""
         self.controls.set_sensitive(not self.busy)
+        self.edition_field.set_visible(self.mode == NEWEST and len(self.editions) > 1)
         self.boot_options.set_sensitive(self.mode != FORMAT)
         self.format_options.set_sensitive(self.mode == FORMAT and bool(self.filesystems))
         self.check_button.set_sensitive(self.image_path() is not None)
@@ -291,7 +298,7 @@ class Window(Adw.ApplicationWindow):
             newest = "Newest KittyLinux"
         entries = [(NEWEST, newest)]
         if self.image:
-            entries.append((FILE, os.path.basename(self.image)))
+            entries.append((FILE, image_name(self.image)))
         entries += [(BROWSE, "Choose an ISO file…"), (FORMAT, "No image: format only")]
         self.boot_modes = [mode for mode, _text in entries]
         self.updating = True
@@ -321,7 +328,8 @@ class Window(Adw.ApplicationWindow):
     def browse(self):
         dialog = Gtk.FileDialog(title="Choose an ISO file")
         filters = Gio.ListStore.new(Gtk.FileFilter)
-        for name, patterns in (("Disk images (.iso, .img)", ("*.iso", "*.ISO", "*.img", "*.IMG")), ("All files", "*")):
+        images = (*IMAGE_FILES, *map(str.upper, IMAGE_FILES))
+        for name, patterns in (("Disk images (.iso, .img)", images), ("All files", "*")):
             f = Gtk.FileFilter(name=name)
             for pattern in patterns:
                 f.add_pattern(pattern)
@@ -347,15 +355,29 @@ class Window(Adw.ApplicationWindow):
     def load_release(self):
         self.release_error = ""
 
-        def done(releases, error):
-            self.release = releases[0] if releases else None
-            self.release_error = str(error) if error else "" if releases else "No KittyLinux release found."
+        def done(editions, error):
+            self.editions, self.release_error = editions or [], str(error or "")
+            self.release = pick_edition(self.editions) if self.editions else None
+            self.updating = True
+            fill(self.edition_list, [f"{e.edition_name}: {e.about}" if e.about else e.edition_name
+                                     for e in self.editions],
+                 self.editions.index(self.release) if self.release else 0)
+            self.updating = False
             self.show_boot_list()
             if not self.busy:
                 self.update()
                 if self.mode == NEWEST:
                     self.say_ready()
-        in_thread(list_releases, done)
+        in_thread(newest_editions, done)
+
+    def on_edition(self, *_args):
+        index = self.edition_list.get_selected()
+        if self.updating or index >= len(self.editions):
+            return
+        self.release = self.editions[index]
+        self.show_boot_list()
+        self.update()
+        self.say_ready()
 
     def local_newest(self):
         """The newest ISO in the download folder, if it's there in full."""
@@ -395,10 +417,10 @@ class Window(Adw.ApplicationWindow):
     def on_progress(self, phase, done, total):
         now = time.monotonic()
         if phase != self.phase:
-            self.phase, self.phase_start = phase, now
+            self.phase, self.phase_start, self.phase_first = phase, now, done
             # Stopping halfway through these would leave the drive in a worse state
             self.close_button.set_sensitive(phase not in ("sync", "format", "finish"))
-        names = {"check": "Checking the ISO", "download": "Downloading", "write": "Writing",
+        names = {"check": "Checking the ISO", "download": f"Downloading from {self.source}", "write": "Writing",
                  "verify": "Checking the drive", "erase": "Erasing"}
         if phase not in names:
             self.say({"prepare": "Waiting for permission…", "sync": "Finishing the write…",
@@ -406,7 +428,7 @@ class Window(Adw.ApplicationWindow):
                      0 if phase == "prepare" else 1)
             return
         fraction = done / total if total else 0
-        rate = done / max(now - self.phase_start, 1e-6)
+        rate = max(done - self.phase_first, 0) / max(now - self.phase_start, 1e-6)  # may continue a download
         left = f", {human_eta((total - done) / rate)} left" if rate and now - self.phase_start > 1 else ""
         self.say(f"{names[phase]}: {fraction:.0%}\n{human_size(done)} of {human_size(total)}, "
                  f"{human_rate(rate)}{left}", fraction)
@@ -418,7 +440,8 @@ class Window(Adw.ApplicationWindow):
         elif isinstance(error, Cancelled):
             changed = self.phase in ("write", "sync", "verify", "erase", "format")
             self.say("Cancelled. The drive isn't usable now: write or format it again." if changed
-                     else "Cancelled. The drive wasn't changed.", 0)
+                     else "Cancelled. The drive wasn't changed."
+                     + (" START goes on with the download." if self.phase == "download" else ""), 0)
         else:
             self.say(f"Failed: {error}", 0)
             self.message("That didn't work", str(error))
@@ -430,8 +453,7 @@ class Window(Adw.ApplicationWindow):
 
     def check_image(self, path, then):
         """Compares the ISO with its checksums (once per file), then calls then(result)."""
-        st = os.stat(path)
-        key = (path, st.st_size, st.st_mtime_ns)
+        key = image_key(path)
         if key in self.checked:
             then(self.checked[key])
             return
@@ -453,7 +475,7 @@ class Window(Adw.ApplicationWindow):
                 self.say_mismatch()
         try:
             self.check_image(self.image_path(), then)
-        except OSError as e:
+        except (ImageError, OSError) as e:
             self.show_error(e)
 
     def say_mismatch(self):
@@ -468,22 +490,29 @@ class Window(Adw.ApplicationWindow):
             return
         try:
             {NEWEST: self.start_newest, FILE: self.start_file, FORMAT: self.start_format}[self.mode]()
-        except (FlashError, OSError) as e:
+        except (FlashError, ImageError, OSError) as e:
             self.show_error(e)
 
     def start_newest(self):
         drive, release = self.drive, self.release
+        title = f"KittyLinux {release.version}" + (f" {release.edition_name}" if len(self.editions) > 1 else "")
         if release.iso_size > drive.size:
-            raise FlashError(f"KittyLinux {release.version} needs a drive of {human_size(release.iso_size)} or more.")
+            raise FlashError(f"{title} needs a drive of {human_size(release.iso_size)} or more.")
 
         def work(progress, cancel):
             phase = "check" if self.local_newest() else "download"
-            return download(release, download_dir(), lambda d, t: progress(phase, d, t), cancel)
+            return download(release, download_dir(), lambda d, t: progress(phase, d, t), cancel,
+                            on_source=lambda name, _problem: GLib.idle_add(on_source, name))
+
+        def on_source(name):
+            self.source = name
+            self.say(f"Connecting to {name}…")
+            return False
 
         def downloaded(path):
             self.show_boot_list()
             self.write(drive, path)
-        self.confirm(drive, f"KittyLinux {release.version} will be written to it.",
+        self.confirm(drive, f"{title} will be written to it.",
                      lambda: self.run_job(work, downloaded))
 
     def start_file(self):
@@ -499,7 +528,7 @@ class Window(Adw.ApplicationWindow):
             self.say("Ready.", 0)
             note = "" if result.ok else "\n\nThere's no checksum for this file, so it can't be checked. " \
                                         "Only go on if you trust where it came from."
-            self.confirm(drive, f"{os.path.basename(path)} will be written to it.{note}",
+            self.confirm(drive, f"{image_name(path)} will be written to it.{note}",
                          lambda: self.write(drive, path))
         self.check_image(path, then)
 

@@ -7,13 +7,16 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from kitty_usb.image import ImageError, image_name, image_path, image_size, open_image
+
 CHUNK = 4 * 1024 * 1024
 HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 GNU_RE = re.compile(r"^([0-9a-fA-F]{64})\s+[* ]?(.+?)\s*$")
 BSD_RE = re.compile(r"^SHA256\s*\((.+)\)\s*=\s*([0-9a-fA-F]{64})\s*$")
 # b001 (a = alpha, b = beta, r = release), or a build date like 2026.12.17 for the first releases
 KITTY_VERSION = r"[abr][0-9]{3}|[0-9]{4}\.[0-9]{2}\.[0-9]{2}"
-KITTY_ISO_RE = re.compile(rf"^kittylinux-({KITTY_VERSION})-x86_64\.iso$")
+# kittylinux-b001-x86_64.iso, or with an edition: kittylinux-b001-deck-x86_64.iso
+KITTY_ISO_RE = re.compile(rf"^kittylinux-({KITTY_VERSION})(?:-([a-z][a-z0-9]*(?:-[a-z0-9]+)*))?-x86_64\.iso\Z")
 
 
 class ChecksumError(Exception):
@@ -60,10 +63,10 @@ def expected_for(text, filename):
 
 def sha256_file(path, progress=None, cancel=None):
     """Hex SHA-256 of a file. progress(done, total) is called as it goes; cancel is a threading.Event."""
-    total = os.path.getsize(path)
+    total = image_size(path)
     h = hashlib.sha256()
     done = 0
-    with open(path, "rb") as f:
+    with open_image(path) as f:
         while chunk := f.read(CHUNK):
             if cancel is not None and cancel.is_set():
                 raise Cancelled()
@@ -76,6 +79,7 @@ def sha256_file(path, progress=None, cancel=None):
 
 def find_checksum_file(iso_path):
     """A checksum file next to the ISO: image.iso.sha256, image.sha256, SHA256SUMS or sha256sums.txt."""
+    iso_path = image_path(iso_path)
     base = os.path.basename(iso_path)
     folder = os.path.dirname(os.path.abspath(iso_path))
     stem = base[:-4] if base.lower().endswith(".iso") else base
@@ -93,7 +97,7 @@ def find_checksum_file(iso_path):
 
 def kittylinux_tag(iso_path):
     """The release tag (iso-b001 or iso-YYYY.MM.DD) for an official KittyLinux ISO name, else None."""
-    m = KITTY_ISO_RE.match(os.path.basename(iso_path))
+    m = KITTY_ISO_RE.match(image_name(iso_path))
     return f"iso-{m.group(1)}" if m else None
 
 
@@ -138,8 +142,12 @@ def verify_image(path, checksum=None, check_release=True, fetch_release=None, pr
     """
     if not os.path.isfile(path):
         raise ChecksumError(f"{path} is not a file.")
+    try:
+        image_size(path)
+    except ImageError as err:
+        raise ChecksumError(str(err)) from err
     result = VerifyResult(path=os.path.abspath(path))
-    name = os.path.basename(path)
+    name = image_name(path)
 
     if checksum and HEX_RE.match(checksum.strip()):
         result.expected.append(("the checksum you gave", checksum.strip().lower()))
