@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Maintainer: KittyLinux contributors <https://github.com/KittyLinux>
 pkgname=kitty-usb
-pkgver=0.1.1
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Make a bootable KittyLinux USB drive on any Linux distribution"
 arch=('any')
@@ -14,7 +14,7 @@ optdepends=('dosfstools: format drives as FAT32'
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 checkdepends=('python-pytest')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('8f0779e7a9b91ba2537bbe580c3617ea95194c188f267f5ee91a50dc4264f1c6')
+sha256sums=('ccfbed78322cdb4789e317e044e9d402f560c2e1ccc78645ec1dea88afd4b948')
 
 build() {
   cd "$pkgname-$pkgver"
